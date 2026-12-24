@@ -267,7 +267,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .empty{text-align:center;padding:34px 18px;color:var(--sage);font-size:13px;line-height:1.6;}
 .empty-inline{color:var(--sage);font-size:12px;}
 
-.setup{max-width:600px;margin:18px auto;}
+.setup{max-width:920px;margin:18px auto;}
+.teamgrid{display:grid;grid-template-columns:1fr 1fr;gap:13px;align-items:start;margin-top:13px;}
+@media(max-width:760px){.teamgrid{grid-template-columns:1fr;}}
+.panel.team-ours{border-top:3px solid var(--ok);}
+.panel.team-opp{border-top:3px solid var(--dirt);}
+.teambox{background:var(--raise);border:1px solid var(--line);border-radius:5px;padding:11px;}
+.teambox.ours{border-left:3px solid var(--ok);}
+.teambox.opp{border-left:3px solid var(--dirt);}
+.teambox .tbhead{font-family:'Barlow Condensed';font-weight:700;font-size:14px;letter-spacing:.12em;text-transform:uppercase;margin:0 0 9px;display:flex;justify-content:space-between;align-items:center;}
+.secdiv{margin-top:13px;padding-top:12px;border-top:1px dashed var(--line);}
 .frow{display:flex;gap:9px;margin-bottom:9px;flex-wrap:wrap;align-items:flex-end;}
 .field{flex:1;min-width:140px;display:flex;flex-direction:column;gap:5px;}
 .field label{font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;color:var(--sage);font-weight:600;}
@@ -477,14 +486,15 @@ function linkLiveFile(){
 /* ================= state ================= */
 var S={
  games:[], activeId:null, templates:[], staff:[], updatedAt:0, tab:"chart", toast:"",
- live:{side:"off",inning:1,outs:0,balls:0,strikes:0,seq:1,hand:"R",r1:false,r2:false,r3:false,abId:1,bIdx:0,pIdx:0,oppBIdx:0,ourPIdx:0},
+ live:{side:"off",inning:1,outs:0,balls:0,strikes:0,seq:1,hand:"R",r1:false,r2:false,r3:false,abId:1,bIdx:0,pIdx:0,oppBIdx:0,ourPIdx:0,savedHalf:{off:null,def:null}},
  sel:{type:null,zone:null}, pendingIP:null, activeTells:[], history:[], velo:"",
  showAbDots:true, showAllLog:false, logInning:"all", logSide:"cur", showKeys:false, umpSide:"all",
  editPitch:null, reportOpen:false,
  f:{side:"off",scope:"game",hand:"all",run:"all",pitcher:"all"},
  form:{opponent:"",pitcher:"",hand:"R",ourPitcher:"",ourHand:"R",homeAway:"away",catcher:"",date:new Date().toISOString().slice(0,10),tplId:""},
  newBat:{name:"",hand:"R"}, newOppBat:{name:"",hand:"R"}, newTell:"", tplName:"",
- bulkOpen:false, bulkText:"", oppBulkOpen:false, oppBulkText:"", oppLineupOpen:false,
+ bulkOpen:false, bulkText:"", oppBulkOpen:false, oppBulkText:"",
+ newOurP:{name:"",hand:"R"}, newTheirP:{name:"",hand:"R"},
  newStaff:{name:"",hand:"R"},
  subOpen:false, sub:{name:"",hand:"R"},
  armOpen:false, newP:{name:"",hand:"R"},
@@ -606,11 +616,11 @@ function load(){
  try{var raw=localStorage.getItem(STORE);if(raw)localData=JSON.parse(raw);}catch(e){}
  if(localData)applyLoadedState(localData);
 
- /* Check IndexedDB in case it holds newer data or localStorage was evicted */
+ /* Check IndexedDB in case it holds newer data or localStorage was evicted.
+    Compare against live S.updatedAt / S.games.length so an async IDB read can
+    never overwrite an action the user just took right after page load. */
  idbGet().then(function(idbData){
-  var localTs=(localData&&localData.updatedAt)||0;
-  var localN=(localData&&localData.games)?localData.games.length:0;
-  if(idbData&&idbData.games&&((idbData.updatedAt||0)>localTs||(localN===0&&idbData.games.length>0))){
+  if(idbData&&idbData.games&&((idbData.updatedAt||0)>S.updatedAt||(!S.games.length&&idbData.games.length>0))){
    applyLoadedState(idbData);
    try{localStorage.setItem(STORE,JSON.stringify(idbData));}catch(e){}
    render();
@@ -659,6 +669,23 @@ function tipsOn(){var g=game();return !!(g&&g.meta.tipsOn);}
 function batter(side){var sd=side||curSide(),r=roster(sd);return r.length?r[activeBIdx(sd)%r.length]:null;}
 function arm(side){var sd=side||curSide(),a=arms(sd);return a.length?a[Math.min(activePIdx(sd),a.length-1)]:null;}
 function dualActive(g){return !!(g&&((g.meta.ourPitchers&&g.meta.ourPitchers.length)||g.pitches.some(function(p){return p.side==="def";})));}
+function gameMatchup(gg){
+ var our=(gg.meta.ourPitchers&&gg.meta.ourPitchers.length)?gg.meta.ourPitchers[0].name:"";
+ var their=gg.meta.pitcher&&gg.meta.pitcher!=="Opp Starter"?gg.meta.pitcher:"";
+ var parts=[];
+ if(our)parts.push("Our: "+our);
+ if(their)parts.push("Theirs: "+their);
+ return parts.join(" · ");}
+function gameTitle(gg){
+ var m=gameMatchup(gg);
+ return gg.meta.date+" — vs "+gg.meta.opponent+(m?" ("+m+")":"");}
+function ensureSeasonPitcher(side){
+ var sd=side||S.f.side||"off";
+ if(S.f.scope!=="all"||S.f.pitcher!=="all")return;
+ var cur=arm(sd);
+ if(cur){S.f.pitcher=cur.key||pkeyOf(cur.name);return;}
+ var list=allArms(sd);
+ if(list.length)S.f.pitcher=list[0].key;}
 
 /* ================= theme ================= */
 /* Follows the system by default. Once you pick one it sticks, per device —
@@ -1044,7 +1071,7 @@ function createGame(){
  var initSide=(ha==="home"&&ourList.length)?"def":"off";
  var firstHand=(initSide==="off"&&initRoster.length)?initRoster[0].hand:"R";
  var initLive={side:initSide,inning:1,outs:0,balls:0,strikes:0,seq:1,hand:firstHand,
-  r1:false,r2:false,r3:false,abId:1,bIdx:0,pIdx:0,oppBIdx:0,ourPIdx:0};
+  r1:false,r2:false,r3:false,abId:1,bIdx:0,pIdx:0,oppBIdx:0,ourPIdx:0,savedHalf:{off:null,def:null}};
  var rec={meta:{id:id,date:S.form.date,opponent:S.form.opponent.trim(),pitcher:theirNm,
   hand:S.form.hand,homeAway:ha,catcher:S.form.catcher.trim(),roster:initRoster,oppRoster:[],tells:[],tipsOn:false,
   pitchers:[{id:"pp"+Date.now(),name:theirNm,hand:S.form.hand,key:pkeyOf(theirNm)}],
@@ -1057,7 +1084,7 @@ function createGame(){
  S.form={opponent:"",pitcher:"",hand:"R",ourPitcher:"",ourHand:"R",homeAway:ha,catcher:"",date:new Date().toISOString().slice(0,10),tplId:""};
  save();haptic("success");
  if(initRoster.length||ourList.length){S.tab="chart";flash("Game started — "+(initSide==="def"?"Pitching (▲ TOP 1)":"Batting (▲ TOP 1)"));}
- else flash("Game started — add your lineup below or jump to Chart");}
+ else flash("Game started — set up both teams below or jump to Chart");}
 
 /* Exact mid-at-bat resume: prefer the persisted g.live snapshot so reloading
    mid-count never loses a 2-1 count, baserunners, or the current hitter. */
@@ -1067,6 +1094,7 @@ function restoreLive(g){
   if(!S.live.side)S.live.side="off";
   if(S.live.oppBIdx===undefined)S.live.oppBIdx=0;
   if(S.live.ourPIdx===undefined)S.live.ourPIdx=0;
+  if(!S.live.savedHalf)S.live.savedHalf={off:null,def:null};
   if(S.live.pIdx>=(g.meta.pitchers||[]).length)S.live.pIdx=0;
   if(S.live.ourPIdx>=(g.meta.ourPitchers||[]).length)S.live.ourPIdx=0;
   S.f.side=S.live.side;
@@ -1080,8 +1108,8 @@ function restoreLive(g){
  S.live=last?{side:sd,inning:last.inning,outs:last.outs,balls:0,strikes:0,seq:1,hand:last.hand,
    r1:last.r1,r2:last.r2,r3:last.r3,abId:last.abId+1,
    bIdx:sd==="off"?(last.bIdx||0)+1:0,pIdx:pIdx,
-   oppBIdx:sd==="def"?(last.bIdx||0)+1:0,ourPIdx:ourPIdx}
-  :{side:"off",inning:1,outs:0,balls:0,strikes:0,seq:1,hand:"R",r1:false,r2:false,r3:false,abId:1,bIdx:0,pIdx:0,oppBIdx:0,ourPIdx:0};
+   oppBIdx:sd==="def"?(last.bIdx||0)+1:0,ourPIdx:ourPIdx,savedHalf:{off:null,def:null}}
+  :{side:"off",inning:1,outs:0,balls:0,strikes:0,seq:1,hand:"R",r1:false,r2:false,r3:false,abId:1,bIdx:0,pIdx:0,oppBIdx:0,ourPIdx:0,savedHalf:{off:null,def:null}};
  S.f.side=S.live.side;}
 
 function switchGame(id){
@@ -1095,13 +1123,24 @@ function switchGame(id){
 function setSide(newSide){
  var g=game();if(!g)return;
  var sd=newSide==="def"?"def":"off";
- if(curSide()===sd)return;
+ var old=curSide();
+ if(old===sd)return;
+ if(!S.live.savedHalf)S.live.savedHalf={off:null,def:null};
+ /* Preserve the active half-inning so an accidental tap never wipes outs, count, or runners. */
+ S.live.savedHalf[old]={balls:S.live.balls,strikes:S.live.strikes,outs:S.live.outs,seq:S.live.seq,
+  r1:S.live.r1,r2:S.live.r2,r3:S.live.r3,hand:S.live.hand,abId:S.live.abId};
  S.live.side=sd;
- S.live.balls=0;S.live.strikes=0;S.live.outs=0;S.live.seq=1;
- S.live.r1=false;S.live.r2=false;S.live.r3=false;
- S.live.abId=(S.live.abId||1)+1;
- var b=batter(sd);
- if(b)S.live.hand=b.hand;
+ var prev=S.live.savedHalf[sd];
+ if(prev){
+  S.live.balls=prev.balls;S.live.strikes=prev.strikes;S.live.outs=prev.outs;S.live.seq=prev.seq;
+  S.live.r1=prev.r1;S.live.r2=prev.r2;S.live.r3=prev.r3;S.live.hand=prev.hand;S.live.abId=prev.abId;
+  S.live.savedHalf[sd]=null;
+ }else{
+  S.live.balls=0;S.live.strikes=0;S.live.outs=0;S.live.seq=1;
+  S.live.r1=false;S.live.r2=false;S.live.r3=false;
+  S.live.abId=(S.live.abId||1)+1;
+  var b=batter(sd);
+  if(b)S.live.hand=b.hand;}
  S.sel={type:null,zone:null};S.pendingIP=null;S.activeTells=[];S.velo="";S.subOpen=false;
  S.f.side=sd;S.f.pitcher="all";
  S.armOpen=(sd==="def"&&!arms("def").length);
@@ -1110,7 +1149,7 @@ function setSide(newSide){
 function deleteGame(id){
  var g=null;S.games.forEach(function(x){if(x.meta.id===id)g=x;});
  if(!g)return;
- if(!confirm("Delete "+g.meta.pitcher+" vs "+g.meta.opponent+" ("+g.pitches.length+" pitches)?\n\nThis can't be undone."))return;
+ if(!confirm("Delete "+gameTitle(g)+" ("+g.pitches.length+" pitches)?\n\nThis can't be undone."))return;
  S.games=S.games.filter(function(x){return x.meta.id!==id;});
  if(S.activeId===id){S.activeId=S.games.length?S.games[0].meta.id:null;
   var ng=game();if(ng)restoreLive(ng);}
@@ -1246,6 +1285,7 @@ function addOut(st){
  var g=game(),o=st.outs+1;
  if(o>=3){
   st.outs=0;st.r1=false;st.r2=false;st.r3=false;
+  st.savedHalf={off:null,def:null};
   if(dualActive(g)){
    var oldSide=st.side==="def"?"def":"off";
    var wasTop=isHalfTop(g,oldSide);
@@ -1276,7 +1316,7 @@ function stateFromPitch(g,p){
  return{side:sd,inning:p.inning,outs:p.outs,balls:p.balls,strikes:p.strikes,seq:p.seq,hand:p.hand,
   r1:!!p.r1,r2:!!p.r2,r3:!!p.r3,abId:p.abId,
   bIdx:sd==="off"?(p.bIdx||0):(S.live.bIdx||0),pIdx:pIdx,
-  oppBIdx:sd==="def"?(p.bIdx||0):(S.live.oppBIdx||0),ourPIdx:ourPIdx};}
+  oppBIdx:sd==="def"?(p.bIdx||0):(S.live.oppBIdx||0),ourPIdx:ourPIdx,savedHalf:{off:null,def:null}};}
 
 function commit(result,outcome,contact){
  var g=game();if(!g){flash("Start a game first");return;}
@@ -1514,7 +1554,7 @@ function viewChart(){
 
  var h='<div class="gamebar">'+
   '<select class="gamesel" data-sel="game">'+S.games.map(function(gg){
-   return '<option value="'+gg.meta.id+'"'+(gg.meta.id===S.activeId?" selected":"")+'>'+esc(gg.meta.date+" — "+gg.meta.pitcher+" vs "+gg.meta.opponent)+'</option>';}).join("")+'</select>'+
+   return '<option value="'+gg.meta.id+'"'+(gg.meta.id===S.activeId?" selected":"")+'>'+esc(gameTitle(gg))+'</option>';}).join("")+'</select>'+
   '<button class="mini" data-a="nextab">Next hitter</button>'+
   '<button class="mini" data-a="undo">Undo</button>'+
   '<button class="mini accent" data-a="reportopen">Report</button>'+
@@ -1987,58 +2027,50 @@ function viewHitters(){
 
 function viewSetup(){
  var g=game(),r=roster("off"),oppR=roster("def"),ts=tells(),ar=arms("off"),ourAr=arms("def");
+ var oppName=g?g.meta.opponent:"Opponent";
  var h='<div class="setup"><div class="panel"><h3 class="ptitle">Start a new game</h3>'+
   '<div class="frow"><div class="field"><label>Date</label><input type="date" data-in="form.date" value="'+esc(S.form.date)+'"></div>'+
-  '<div class="field"><label>Opponent</label><input placeholder="Cal State" data-in="form.opponent" value="'+esc(S.form.opponent)+'"></div></div>'+
+  '<div class="field"><label>Opponent team</label><input placeholder="Cal State" data-in="form.opponent" value="'+esc(S.form.opponent)+'"></div>'+
+  '<div class="field"><label>Catcher <span style="opacity:.6;font-weight:400">(optional)</span></label><input placeholder="Optional" data-in="form.catcher" value="'+esc(S.form.catcher)+'"></div></div>'+
   '<div class="staterow"><span style="font-size:11.5px;color:var(--sage);align-self:center;margin-right:4px">We are</span>'+
-  '<button class="chip sm'+(S.form.homeAway!=="home"?" on":"")+'" data-a="formha" data-v="away">Away (bat Top)</button>'+
-  '<button class="chip sm'+(S.form.homeAway==="home"?" on":"")+'" data-a="formha" data-v="home">Home (pitch Top)</button></div>'+
-  '<div class="frow"><div class="field"><label>Their starting pitcher</label><input placeholder="Last name (or TBD)" data-in="form.pitcher" value="'+esc(S.form.pitcher)+'"></div>'+
-  '<div class="staterow" style="margin-bottom:2px;align-items:center">'+
-  ["R","L"].map(function(x){return '<button class="chip'+(S.form.hand===x?" on":"")+'" data-a="formhand" data-v="'+x+'">'+x+'HP</button>';}).join("")+'</div></div>'+
-  '<div class="frow"><div class="field"><label>Our starting pitcher <span style="opacity:.6;font-weight:400">(optional)</span></label><input placeholder="Last name" data-in="form.ourPitcher" value="'+esc(S.form.ourPitcher)+'"></div>'+
-  '<div class="staterow" style="margin-bottom:2px;align-items:center">'+
-  ["R","L"].map(function(x){return '<button class="chip'+(S.form.ourHand===x?" on":"")+'" data-a="formourhand" data-v="'+x+'">'+x+'HP</button>';}).join("")+'</div></div>';
- if(S.staff.length){
-  h+='<div class="staterow"><span style="font-size:11px;color:var(--sage);align-self:center">Our staff</span>'+
-   S.staff.map(function(s){
-    var on=S.form.ourPitcher.trim().toLowerCase()===s.name.toLowerCase();
-    return '<button class="chip sm'+(on?" on":"")+'" data-a="pickformstaff" data-v="'+esc(s.name)+"|"+s.hand+'">'+esc(s.name)+' ('+s.hand+')</button>';}).join("")+'</div>';}
- h+='<div class="frow"><div class="field"><label>Catcher</label><input placeholder="Optional" data-in="form.catcher" value="'+esc(S.form.catcher)+'"></div></div>';
- if(S.templates.length){
-  h+='<div class="staterow"><span style="font-size:11.5px;color:var(--sage);align-self:center;margin-right:4px">Pre-load our lineup</span>'+
-   '<button class="chip sm'+(!S.form.tplId?" on":"")+'" data-a="formtpl" data-v="">Blank</button>'+
-   S.templates.map(function(t){return '<button class="chip sm'+(S.form.tplId===t.id?" on":"")+'" data-a="formtpl" data-v="'+esc(t.id)+'">'+esc(t.name)+'</button>';}).join("")+'</div>';}
- h+='<button class="go" data-a="newgame">Start charting</button></div>';
+  '<button class="chip sm'+(S.form.homeAway!=="home"?" on":"")+'" data-a="formha" data-v="away">Away (we bat Top)</button>'+
+  '<button class="chip sm'+(S.form.homeAway==="home"?" on":"")+'" data-a="formha" data-v="home">Home (we pitch Top)</button></div>'+
+
+  '<div class="teamgrid" style="margin-top:8px;margin-bottom:10px">'+
+   /* Our Team setup box */
+   '<div class="teambox ours"><div class="tbhead" style="color:var(--ok)">Our team</div>'+
+    '<div class="frow" style="margin-bottom:7px"><div class="field" style="min-width:120px"><label>Our starting pitcher</label><input placeholder="Last name (optional)" data-in="form.ourPitcher" value="'+esc(S.form.ourPitcher)+'"></div>'+
+    '<div class="staterow" style="margin-bottom:2px;align-items:center">'+
+    ["R","L"].map(function(x){return '<button class="chip sm'+(S.form.ourHand===x?" on":"")+'" data-a="formourhand" data-v="'+x+'">'+x+'HP</button>';}).join("")+'</div></div>'+
+    (S.staff.length?'<div class="staterow" style="margin-bottom:7px"><span style="font-size:10.5px;color:var(--sage);align-self:center">Saved staff</span>'+
+     S.staff.map(function(s){
+      var on=S.form.ourPitcher.trim().toLowerCase()===s.name.toLowerCase();
+      return '<button class="chip sm'+(on?" on":"")+'" data-a="pickformstaff" data-v="'+esc(s.name)+"|"+s.hand+'">'+esc(s.name)+' ('+s.hand+')</button>';}).join("")+'</div>':'')+
+    (S.templates.length?'<div class="staterow" style="margin-bottom:0"><span style="font-size:10.5px;color:var(--sage);align-self:center">Our lineup</span>'+
+     '<button class="chip sm'+(!S.form.tplId?" on":"")+'" data-a="formtpl" data-v="">Blank</button>'+
+     S.templates.map(function(t){return '<button class="chip sm'+(S.form.tplId===t.id?" on":"")+'" data-a="formtpl" data-v="'+esc(t.id)+'">'+esc(t.name)+'</button>';}).join("")+'</div>':'')+
+   '</div>'+
+   /* Opponent setup box */
+   '<div class="teambox opp"><div class="tbhead" style="color:var(--dirt)">Opponent</div>'+
+    '<div class="frow" style="margin-bottom:0"><div class="field" style="min-width:120px"><label>Opponent starting pitcher</label><input placeholder="Last name (or TBD)" data-in="form.pitcher" value="'+esc(S.form.pitcher)+'"></div>'+
+    '<div class="staterow" style="margin-bottom:2px;align-items:center">'+
+    ["R","L"].map(function(x){return '<button class="chip sm'+(S.form.hand===x?" on":"")+'" data-a="formhand" data-v="'+x+'">'+x+'HP</button>';}).join("")+'</div></div>'+
+    '<p class="note">You can enter both team lineups right below once the game starts.</p>'+
+   '</div>'+
+  '</div>'+
+  '<button class="go" data-a="newgame">Start charting</button></div>';
 
  if(g){
-  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Pitchers used <span class="aside">vs '+esc(g.meta.opponent)+'</span></h3>'+
-   '<div class="staterow" style="margin-bottom:10px"><span style="font-size:11px;color:var(--sage);align-self:center">Game side</span>'+
-   '<button class="chip sm'+(g.meta.homeAway!=="home"?" on":"")+'" data-a="gameha" data-v="away">Away (we bat Top)</button>'+
-   '<button class="chip sm'+(g.meta.homeAway==="home"?" on":"")+'" data-a="gameha" data-v="home">Home (we pitch Top)</button></div>'+
-   '<div class="hint">Our pitchers ('+ourAr.length+')</div>';
-  if(ourAr.length){
-   h+='<div class="lineup">'+ourAr.map(function(x,i){
-    var n=g.pitches.filter(function(p){return p.side==="def"&&p.pitcher===x.name;}).length;
-    return '<div class="lrow" style="border-left:3px solid var(--ok)"><span class="ln">'+(i+1)+'</span><span class="nmx">'+esc(x.name)+'</span>'+
-     '<span style="color:var(--sage);font-size:11.5px">'+x.hand+'HP</span>'+
-     '<span style="color:var(--sage);font-size:11px;font-family:\'IBM Plex Mono\'">'+n+'P</span>'+
-     '<button class="x" data-a="rmourarm" data-v="'+x.id+'" aria-label="Remove">&times;</button></div>';}).join("")+'</div>';
-  }else{
-   h+='<p class="note" style="margin-top:0;margin-bottom:10px">None added yet — switch to <b>Pitching &middot; Our Arm</b> on the Chart tab to add our pitcher.</p>';}
+  /* Two clean, separate team cards: OUR TEAM vs OPPONENT */
+  h+='<div class="teamgrid">';
 
-  h+='<div class="hint" style="margin-top:10px">Their pitchers ('+ar.length+')</div><div class="lineup">'+
-   ar.map(function(x,i){
-    var n=g.pitches.filter(function(p){return (p.side||"off")==="off"&&p.pitcher===x.name;}).length;
-    return '<div class="lrow" style="border-left:3px solid var(--dirt)"><span class="ln">'+(i+1)+'</span><span class="nmx">'+esc(x.name)+'</span>'+
-     '<span style="color:var(--sage);font-size:11.5px">'+x.hand+'HP</span>'+
-     '<span style="color:var(--sage);font-size:11px;font-family:\'IBM Plex Mono\'">'+n+'P</span>'+
-     '<button class="x" data-a="rmarm" data-v="'+x.id+'" aria-label="Remove">&times;</button></div>';}).join("")+'</div>'+
-   '<p class="note" style="margin-top:0">Change pitchers mid-game from the Chart tab. A pitcher with charted pitches can\'t be removed.</p></div>';
+  /* ===== CARD 1: OUR TEAM ===== */
+  h+='<div class="panel team-ours"><h3 class="ptitle" style="color:var(--ok)">Our team <span class="aside">Our lineup &amp; our pitchers</span></h3>';
 
-  /* Our lineup */
-  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Our lineup'+
-   '<button class="chip sm'+(S.bulkOpen?" on":"")+'" data-a="togglebulk">Bulk paste</button></h3>';
+  /* Our Batting Lineup */
+  h+='<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">'+
+   '<span class="hint" style="margin:0"><b>Our batting lineup</b> ('+r.length+') &mdash; faces '+esc(oppName)+' pitchers</span>'+
+   '<button class="chip sm'+(S.bulkOpen?" on":"")+'" data-a="togglebulk">Bulk paste</button></div>';
   if(S.bulkOpen){
    h+='<div class="subpanel"><div class="sl">Paste our lineup (one hitter per line, optional L/R at end)</div>'+
     '<textarea rows="6" placeholder="1. Martinez R&#10;2. Johnson L&#10;3. Cruz R" data-in="bulkText">'+esc(S.bulkText)+'</textarea>'+
@@ -2051,51 +2083,102 @@ function viewSetup(){
     '<button class="mv" data-a="mvbat" data-v="'+i+':1" aria-label="Move down">&#9660;</button>'+
     '<button class="sb" data-a="subat" data-v="'+i+'">Sub</button>'+
     '<button class="x" data-a="rmbat" data-v="'+i+'" aria-label="Remove">&times;</button></div>';}).join("")+'</div>';
-  h+='<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2"><input placeholder="Add our hitter" data-in="newBat.name" data-enter="addbat" value="'+esc(S.newBat.name)+'"></div>'+
+  else h+='<p class="note" style="margin-top:0;margin-bottom:8px">No hitters added yet. Add below, load a template, or bulk paste.</p>';
+  h+='<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2;min-width:110px"><input placeholder="Add our hitter" data-in="newBat.name" data-enter="addbat" value="'+esc(S.newBat.name)+'"></div>'+
    '<div class="staterow" style="margin-bottom:0;align-items:center">'+
-   ["R","L"].map(function(x){return '<button class="chip'+(S.newBat.hand===x?" on":"")+'" data-a="bathand" data-v="'+x+'">'+x+'</button>';}).join("")+
-   '<button class="chip on" data-a="addbat">Add</button></div></div>';
+   ["R","L"].map(function(x){return '<button class="chip sm'+(S.newBat.hand===x?" on":"")+'" data-a="bathand" data-v="'+x+'">'+x+'</button>';}).join("")+
+   '<button class="chip sm on" data-a="addbat">Add</button></div></div>';
 
   /* Lineup templates */
-  h+='<div style="margin-top:11px;padding-top:10px;border-top:1px dashed var(--line)">';
-  if(S.templates.length){
-   h+='<div class="staterow"><span style="font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--sage);align-self:center">Templates</span>'+
-    S.templates.map(function(t){
-     return '<span style="display:inline-flex;align-items:center;background:var(--raise);border:1px solid var(--line);border-radius:4px;overflow:hidden">'+
-      '<button class="chip sm" style="border:none;border-radius:0" data-a="loadtpl" data-v="'+esc(t.id)+'" title="Load '+t.roster.length+' hitters into this game">'+esc(t.name)+' ('+t.roster.length+')</button>'+
-      '<button style="padding:4px 7px;color:var(--sage);font-size:13px" data-a="deltpl" data-v="'+esc(t.id)+'" aria-label="Delete template">&times;</button></span>';}).join("")+'</div>';}
-  if(r.length){
-   h+='<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2"><input placeholder="Save current lineup as template (e.g. vs RHP)" data-in="tplName" data-enter="savetpl" value="'+esc(S.tplName)+'"></div>'+
-    '<button class="chip" style="padding:10px 14px" data-a="savetpl">Save template</button></div>';}
-  h+='</div></div>';
+  if(S.templates.length||r.length){
+   h+='<div style="margin-top:10px;padding-top:9px;border-top:1px dashed var(--line)">';
+   if(S.templates.length){
+    h+='<div class="staterow"><span style="font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--sage);align-self:center">Templates</span>'+
+     S.templates.map(function(t){
+      return '<span style="display:inline-flex;align-items:center;background:var(--raise);border:1px solid var(--line);border-radius:4px;overflow:hidden">'+
+       '<button class="chip sm" style="border:none;border-radius:0" data-a="loadtpl" data-v="'+esc(t.id)+'" title="Load '+t.roster.length+' hitters into our lineup">'+esc(t.name)+' ('+t.roster.length+')</button>'+
+       '<button style="padding:4px 7px;color:var(--sage);font-size:13px" data-a="deltpl" data-v="'+esc(t.id)+'" aria-label="Delete template">&times;</button></span>';}).join("")+'</div>';}
+   if(r.length){
+    h+='<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2;min-width:120px"><input placeholder="Save our lineup as template (e.g. vs RHP)" data-in="tplName" data-enter="savetpl" value="'+esc(S.tplName)+'"></div>'+
+     '<button class="chip sm" style="padding:9px 11px" data-a="savetpl">Save</button></div>';}
+   h+='</div>';}
 
-  /* Opponent lineup (optional, collapsible) */
-  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Opponent lineup <span class="aside">optional'+(oppR.length?' &middot; '+oppR.length+' hitters':'')+'</span>'+
-   '<span style="display:flex;gap:5px">'+
-   (S.oppLineupOpen?'<button class="chip sm'+(S.oppBulkOpen?" on":"")+'" data-a="toggleoppbulk">Bulk paste</button>':'')+
-   '<button class="chip sm'+(S.oppLineupOpen?" on":"")+'" data-a="toggleopplineup">'+(S.oppLineupOpen?'Hide':'Edit')+'</button></span></h3>';
-  if(!S.oppLineupOpen){
-   h+='<p class="note" style="margin-top:0">Optional — in Pitching mode you can just tap RHH/LHH if you don\'t have their lineup card, or open this to track their hitters by name.</p>';
-  }else{
-   if(S.oppBulkOpen){
-    h+='<div class="subpanel"><div class="sl">Paste opponent lineup (one hitter per line, optional L/R at end)</div>'+
-     '<textarea rows="6" placeholder="1. Adams L&#10;2. Baker R&#10;3. Carter R" data-in="oppBulkText">'+esc(S.oppBulkText)+'</textarea>'+
-     '<div class="rowbtns"><button class="chip sm on" data-a="oppbulkadd">Add all</button>'+
-     '<button class="chip sm" data-a="toggleoppbulk">Cancel</button></div></div>';}
-   if(oppR.length)h+='<div class="lineup">'+oppR.map(function(b,i){
-    return '<div class="lrow"><span class="ln">'+(i+1)+'</span><span class="nmx">'+esc(b.name)+'</span>'+
-     '<span style="color:var(--sage);font-size:11.5px">'+b.hand+'HH</span>'+
-     '<button class="mv" data-a="mvoppbat" data-v="'+i+':-1" aria-label="Move up">&#9650;</button>'+
-     '<button class="mv" data-a="mvoppbat" data-v="'+i+':1" aria-label="Move down">&#9660;</button>'+
-     '<button class="sb" data-a="suboppat" data-v="'+i+'">Sub</button>'+
-     '<button class="x" data-a="rmoppbat" data-v="'+i+'" aria-label="Remove">&times;</button></div>';}).join("")+'</div>';
-   h+='<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2"><input placeholder="Add opponent hitter" data-in="newOppBat.name" data-enter="addoppbat" value="'+esc(S.newOppBat.name)+'"></div>'+
-    '<div class="staterow" style="margin-bottom:0;align-items:center">'+
-    ["R","L"].map(function(x){return '<button class="chip'+(S.newOppBat.hand===x?" on":"")+'" data-a="oppbathand" data-v="'+x+'">'+x+'</button>';}).join("")+
-    '<button class="chip on" data-a="addoppbat">Add</button></div></div>';}
+  /* Our Pitchers (this game) */
+  h+='<div class="secdiv"><p class="hint"><b>Our pitchers</b> ('+ourAr.length+') &mdash; Pitching mode</p>';
+  if(ourAr.length){
+   h+='<div class="lineup">'+ourAr.map(function(x,i){
+    var n=g.pitches.filter(function(p){return p.side==="def"&&p.pitcher===x.name;}).length;
+    return '<div class="lrow" style="border-left:3px solid var(--ok)"><span class="ln">'+(i+1)+'</span><span class="nmx">'+esc(x.name)+'</span>'+
+     '<span style="color:var(--sage);font-size:11.5px">'+x.hand+'HP</span>'+
+     '<span style="color:var(--sage);font-size:11px;font-family:\'IBM Plex Mono\'">'+n+'P</span>'+
+     '<button class="x" data-a="rmourarm" data-v="'+x.id+'" aria-label="Remove">&times;</button></div>';}).join("")+'</div>';}
+  if(S.staff.length){
+   var inGameOur={};ourAr.forEach(function(x){inGameOur[x.key||pkeyOf(x.name)]=1;});
+   var avail=S.staff.filter(function(s){return !inGameOur[pkeyOf(s.name)];});
+   if(avail.length){
+    h+='<div class="staterow" style="margin-bottom:7px"><span style="font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--sage);align-self:center">1-tap staff</span>'+
+     avail.map(function(s){return '<button class="chip sm ok" data-a="quickstaff" data-v="'+esc(s.name)+"|"+s.hand+'">+ '+esc(s.name)+' ('+s.hand+')</button>';}).join("")+'</div>';}}
+  h+='<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2;min-width:110px"><input placeholder="Add our pitcher" data-in="newOurP.name" data-enter="addourp" value="'+esc(S.newOurP.name)+'"></div>'+
+   '<div class="staterow" style="margin-bottom:0;align-items:center">'+
+   ["R","L"].map(function(x){return '<button class="chip sm'+(S.newOurP.hand===x?" on":"")+'" data-a="ourphand" data-v="'+x+'">'+x+'HP</button>';}).join("")+
+   '<button class="chip sm on" data-a="addourp">Add</button></div></div></div>';
   h+='</div>';
 
-  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Pitch tips'+
+  /* ===== CARD 2: OPPONENT TEAM ===== */
+  h+='<div class="panel team-opp"><h3 class="ptitle" style="color:var(--dirt)">'+esc(oppName)+' <span class="aside">Opponent lineup &amp; pitchers</span></h3>';
+
+  /* Opponent Batting Lineup (always visible!) */
+  h+='<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">'+
+   '<span class="hint" style="margin:0"><b>'+esc(oppName)+' batting lineup</b> ('+oppR.length+') &mdash; faces our pitchers</span>'+
+   '<button class="chip sm'+(S.oppBulkOpen?" on":"")+'" data-a="toggleoppbulk">Bulk paste</button></div>';
+  if(S.oppBulkOpen){
+   h+='<div class="subpanel"><div class="sl">Paste '+esc(oppName)+' lineup (one hitter per line, optional L/R at end)</div>'+
+    '<textarea rows="6" placeholder="1. Adams L&#10;2. Baker R&#10;3. Carter R" data-in="oppBulkText">'+esc(S.oppBulkText)+'</textarea>'+
+    '<div class="rowbtns"><button class="chip sm on" data-a="oppbulkadd">Add all</button>'+
+    '<button class="chip sm" data-a="toggleoppbulk">Cancel</button></div></div>';}
+  if(oppR.length)h+='<div class="lineup">'+oppR.map(function(b,i){
+   return '<div class="lrow"><span class="ln">'+(i+1)+'</span><span class="nmx">'+esc(b.name)+'</span>'+
+    '<span style="color:var(--sage);font-size:11.5px">'+b.hand+'HH</span>'+
+    '<button class="mv" data-a="mvoppbat" data-v="'+i+':-1" aria-label="Move up">&#9650;</button>'+
+    '<button class="mv" data-a="mvoppbat" data-v="'+i+':1" aria-label="Move down">&#9660;</button>'+
+    '<button class="sb" data-a="suboppat" data-v="'+i+'">Sub</button>'+
+    '<button class="x" data-a="rmoppbat" data-v="'+i+'" aria-label="Remove">&times;</button></div>';}).join("")+'</div>';
+  else h+='<p class="note" style="margin-top:0;margin-bottom:8px">Optional — enter their batting order below, bulk paste it, or leave blank and just tap RHH/LHH in Pitching mode.</p>';
+  h+='<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2;min-width:110px"><input placeholder="Add '+esc(oppName)+' hitter" data-in="newOppBat.name" data-enter="addoppbat" value="'+esc(S.newOppBat.name)+'"></div>'+
+   '<div class="staterow" style="margin-bottom:0;align-items:center">'+
+   ["R","L"].map(function(x){return '<button class="chip sm'+(S.newOppBat.hand===x?" on":"")+'" data-a="oppbathand" data-v="'+x+'">'+x+'</button>';}).join("")+
+   '<button class="chip sm on" data-a="addoppbat">Add</button></div></div>';
+
+  /* Opponent Pitchers (this game) */
+  h+='<div class="secdiv"><p class="hint"><b>'+esc(oppName)+' pitchers</b> ('+ar.length+') &mdash; Batting mode</p>'+
+   '<div class="lineup">'+ar.map(function(x,i){
+    var n=g.pitches.filter(function(p){return (p.side||"off")==="off"&&p.pitcher===x.name;}).length;
+    return '<div class="lrow" style="border-left:3px solid var(--dirt)"><span class="ln">'+(i+1)+'</span><span class="nmx">'+esc(x.name)+'</span>'+
+     '<span style="color:var(--sage);font-size:11.5px">'+x.hand+'HP</span>'+
+     '<span style="color:var(--sage);font-size:11px;font-family:\'IBM Plex Mono\'">'+n+'P</span>'+
+     '<button class="x" data-a="rmarm" data-v="'+x.id+'" aria-label="Remove">&times;</button></div>';}).join("")+'</div>'+
+   '<div class="frow" style="margin-bottom:0"><div class="field" style="flex:2;min-width:110px"><input placeholder="Add '+esc(oppName)+' pitcher" data-in="newTheirP.name" data-enter="addtheirp" value="'+esc(S.newTheirP.name)+'"></div>'+
+   '<div class="staterow" style="margin-bottom:0;align-items:center">'+
+   ["R","L"].map(function(x){return '<button class="chip sm'+(S.newTheirP.hand===x?" on":"")+'" data-a="theirphand" data-v="'+x+'">'+x+'HP</button>';}).join("")+
+   '<button class="chip sm on" data-a="addtheirp">Add</button></div></div></div>';
+  h+='</div>';
+
+  h+='</div>'; /* end .teamgrid */
+
+  /* Game settings + actions */
+  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">This game <span class="aside">vs '+esc(oppName)+' &middot; '+esc(g.meta.date)+'</span></h3>'+
+   '<div class="staterow"><span style="font-size:11px;color:var(--sage);align-self:center">Home / Away</span>'+
+   '<button class="chip sm'+(g.meta.homeAway!=="home"?" on":"")+'" data-a="gameha" data-v="away">Away (we bat Top)</button>'+
+   '<button class="chip sm'+(g.meta.homeAway==="home"?" on":"")+'" data-a="gameha" data-v="home">Home (we pitch Top)</button></div>'+
+   '<div class="staterow" style="margin-bottom:0">'+
+   '<button class="chip ok" data-a="reportopen">Post-game report</button>'+
+   '<button class="chip" data-a="export">Export CSV</button>'+
+   '<button class="chip" data-a="backupgame">Export this game JSON</button>'+
+   '<button class="chip warn" data-a="clearpitches">Erase '+g.pitches.length+' pitches</button>'+
+   '<button class="chip warn" data-a="delgame" data-v="'+g.meta.id+'">Delete game</button></div>'+
+   '<p class="note">Erasing keeps both lineups and pitching staffs so you can re-run a test. Destructive actions ask first.</p></div>';
+
+  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Pitch tips (opponent mechanics)'+
    '<button class="chip sm'+(tipsOn()?" on":"")+'" data-a="toggletips">'+(tipsOn()?"On":"Off")+'</button></h3>';
   if(!tipsOn())h+='<p class="note" style="margin-top:0">Off. Turn this on only if you have a second person watching the opposing pitcher\'s mechanics.</p>';
   else{
@@ -2105,19 +2188,10 @@ function viewSetup(){
     '<input placeholder="e.g. glove flare, higher hands" data-in="newTell" data-enter="addtell" value="'+esc(S.newTell)+'"></div>'+
     '<button class="chip on" data-a="addtell" style="padding:11px 16px">Add</button></div>'+
     '<p class="note">Each becomes a small toggle on the Batting chart screen.</p>';}
-  h+='</div>';
-
-  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">This game</h3>'+
-   '<div class="staterow" style="margin-bottom:0">'+
-   '<button class="chip ok" data-a="reportopen">Post-game report</button>'+
-   '<button class="chip" data-a="export">Export CSV</button>'+
-   '<button class="chip" data-a="backupgame">Export this game JSON</button>'+
-   '<button class="chip warn" data-a="clearpitches">Erase '+g.pitches.length+' pitches</button>'+
-   '<button class="chip warn" data-a="delgame" data-v="'+g.meta.id+'">Delete game</button></div>'+
-   '<p class="note">Erasing keeps the lineups and pitchers so you can re-run a test. Destructive actions ask first.</p></div>';}
+  h+='</div>';}
 
  /* Saved Pitching Staff (reusable across games) */
- h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Our saved pitching staff <span class="aside">1-tap bullpen reuse</span></h3>';
+ h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Our saved pitching staff <span class="aside">reusable across games</span></h3>';
  if(S.staff.length){
   h+='<div class="staterow">'+S.staff.map(function(s,i){
    return '<span style="display:inline-flex;align-items:center;background:var(--raise);border:1px solid var(--line);border-radius:4px;overflow:hidden">'+
@@ -2132,10 +2206,11 @@ function viewSetup(){
  if(S.games.length){
   h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Saved games <span class="aside">'+S.games.length+' total</span></h3><div class="lineup" style="max-height:300px;overflow-y:auto">'+
    S.games.map(function(gg){
+    var m=gameMatchup(gg);
     return '<div class="lrow'+(gg.meta.id===S.activeId?'" style="border-left:3px solid var(--dirt)':'')+'">'+
      '<span class="ln">'+esc(gg.meta.date.slice(5))+'</span>'+
-     '<button class="nmx" style="text-align:left;font-weight:600" data-a="loadgame" data-v="'+gg.meta.id+'">'+esc(gg.meta.pitcher)+' <span style="color:var(--sage);font-weight:400">vs '+esc(gg.meta.opponent)+'</span></button>'+
-     '<span style="color:var(--sage);font-size:11px;font-family:\'IBM Plex Mono\'">'+gg.pitches.length+'</span>'+
+     '<button class="nmx" style="text-align:left;font-weight:600" data-a="loadgame" data-v="'+gg.meta.id+'">vs '+esc(gg.meta.opponent)+(m?' <span style="color:var(--sage);font-weight:400">&middot; '+esc(m)+'</span>':'')+'</button>'+
+     '<span style="color:var(--sage);font-size:11px;font-family:\'IBM Plex Mono\'">'+gg.pitches.length+'P</span>'+
      '<button class="x" data-a="delgame" data-v="'+gg.meta.id+'" aria-label="Delete game">&times;</button></div>';}).join("")+'</div></div>';}
 
  h+='<div class="panel" style="margin-top:13px"><h3 class="ptitle">Real-time saving &amp; backups</h3>'+
@@ -2363,8 +2438,7 @@ document.addEventListener("click",function(e){
  else if(a==="loginn")S.logInning=v;
  else if(a==="togglekeys")S.showKeys=!S.showKeys;
  else if(a==="setside")setSide(v);
- else if(a==="fside"){S.f.side=v;S.f.pitcher="all";
-  if(S.f.scope==="all"){var curA=arm(v);if(curA)S.f.pitcher=curA.key||pkeyOf(curA.name);}}
+ else if(a==="fside"){S.f.side=v;S.f.pitcher="all";ensureSeasonPitcher(v);}
  else if(a==="umpside")S.umpSide=v;
  else if(a==="editpitch")openEditPitch(v);
  else if(a==="editclose")S.editPitch=null;
@@ -2429,7 +2503,10 @@ document.addEventListener("click",function(e){
   game().meta.oppRoster.push({name:S.newOppBat.name.trim(),hand:S.newOppBat.hand});S.newOppBat.name="";save();}
  else if(a==="rmoppbat"){game().meta.oppRoster.splice(+v,1);
   var rl2=roster("def").length;if(rl2&&S.live.oppBIdx>=rl2)S.live.oppBIdx=0;save();}
- else if(a==="toggleopplineup")S.oppLineupOpen=!S.oppLineupOpen;
+ else if(a==="ourphand")S.newOurP.hand=v;
+ else if(a==="addourp"){if(!S.newOurP.name.trim())return;addArm(S.newOurP.name,S.newOurP.hand,"def");S.newOurP={name:"",hand:"R"};}
+ else if(a==="theirphand")S.newTheirP.hand=v;
+ else if(a==="addtheirp"){if(!S.newTheirP.name.trim())return;addArm(S.newTheirP.name,S.newTheirP.hand,"off");S.newTheirP={name:"",hand:"R"};}
  else if(a==="toggleoppbulk")S.oppBulkOpen=!S.oppBulkOpen;
  else if(a==="oppbulkadd")bulkAddLineup("def");
  else if(a==="staffhand")S.newStaff.hand=v;
@@ -2447,8 +2524,7 @@ document.addEventListener("click",function(e){
  else if(a==="loadgame"){switchGame(v);S.tab="chart";}
  else if(a==="delgame")deleteGame(v);
  else if(a==="clearpitches")clearPitches();
- else if(a==="fscope"){S.f.scope=v;
-  if(v==="all"&&S.f.pitcher==="all"){var cur=arm(S.f.side);if(cur)S.f.pitcher=cur.key||pkeyOf(cur.name);}}
+ else if(a==="fscope"){S.f.scope=v;ensureSeasonPitcher(S.f.side);}
  else if(a==="fpitch")S.f.pitcher=v;
  else if(a==="fhand")S.f.hand=v;
  else if(a==="frun")S.f.run=v;
@@ -2474,6 +2550,8 @@ document.addEventListener("keydown",function(e){
   var a=el.getAttribute("data-enter");
   if(a==="addbat"&&S.newBat.name.trim()){game().meta.roster.push({name:S.newBat.name.trim(),hand:S.newBat.hand});S.newBat.name="";save();render();}
   if(a==="addoppbat"&&S.newOppBat.name.trim()){game().meta.oppRoster.push({name:S.newOppBat.name.trim(),hand:S.newOppBat.hand});S.newOppBat.name="";save();render();}
+  if(a==="addourp"&&S.newOurP.name.trim()){addArm(S.newOurP.name,S.newOurP.hand,"def");S.newOurP={name:"",hand:"R"};render();}
+  if(a==="addtheirp"&&S.newTheirP.name.trim()){addArm(S.newTheirP.name,S.newTheirP.hand,"off");S.newTheirP={name:"",hand:"R"};render();}
   if(a==="addstaff"){addStaffMember();render();}
   if(a==="addtell"&&S.newTell.trim()){game().meta.tells.push({id:"t"+Date.now(),label:S.newTell.trim()});S.newTell="";save();render();}
   if(a==="savetpl"){saveTemplate();render();}
