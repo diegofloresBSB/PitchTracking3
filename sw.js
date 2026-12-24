@@ -2,8 +2,15 @@
    Online: you always get the newest version.
    Offline: the last version you loaded still opens with zero network dependency. */
 
-var CACHE = "pitchchart-v2";
-var ASSETS = ["./", "./index.html", "./manifest.json"];
+var CACHE = "pitchchart-v3";
+var ASSETS = [
+  "./",
+  "./index.html",
+  "./manifest.json",
+  "./apple-touch-icon.png",
+  "./icon-192.png",
+  "./icon-512.png"
+];
 
 self.addEventListener("install", function (e) {
   self.skipWaiting();
